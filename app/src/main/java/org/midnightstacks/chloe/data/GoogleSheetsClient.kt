@@ -21,7 +21,7 @@ class GoogleSheetsClient {
         setRequestProperty("Accept", "application/json")
     }
     private fun result(connection: HttpURLConnection): JSONObject {
-        require(connection.responseCode in 200..299) { "Google Sheets request failed (${connection.responseCode})" }
+        if (connection.responseCode !in 200..299) throw googleApiError("Google Sheets", connection)
         return JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
     }
     private fun post(url: String, token: String, body: JSONObject): JSONObject {

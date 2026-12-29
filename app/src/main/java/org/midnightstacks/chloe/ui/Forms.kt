@@ -45,14 +45,17 @@ import com.google.android.gms.auth.api.identity.Identity
 import com.google.android.gms.common.api.Scope
 
 @Composable
-fun AddScreen(cases: List<Bookcase>, rooms: List<RoomPlace>, books: List<BookRow>, onBack: () -> Unit, onSave: (String, String, String, String, String?, String, String) -> Unit, onScan: () -> Unit) {
-    var title by rememberSaveable { mutableStateOf("") }
-    var author by rememberSaveable { mutableStateOf("") }
-    var isbn by rememberSaveable { mutableStateOf("") }
+fun AddScreen(cases: List<Bookcase>, rooms: List<RoomPlace>, books: List<BookRow>, initialIsbn: String, initialTitle: String, initialAuthor: String, initialCover: String, onBack: () -> Unit, onSave: (String, String, String, String, String?, String, String) -> Unit, onScan: () -> Unit) {
+    var title by rememberSaveable(initialIsbn) { mutableStateOf(initialTitle) }
+    var author by rememberSaveable(initialIsbn) { mutableStateOf(initialAuthor) }
+    var isbn by rememberSaveable(initialIsbn) { mutableStateOf(initialIsbn) }
     var format by rememberSaveable { mutableStateOf("Unknown") }
     var destination by rememberSaveable { mutableStateOf<String?>(null) }
     var notes by rememberSaveable { mutableStateOf("") }
-    var coverUri by rememberSaveable { mutableStateOf("") }
+    var coverUri by rememberSaveable(initialIsbn) { mutableStateOf(initialCover) }
+    var lookupCover by remember { mutableStateOf("") }
+    var isbnResult by remember { mutableStateOf<LookupSuggestion?>(null) }
+    var isbnSearching by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
     var review by remember { mutableStateOf(false) }
     var ocrLines by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -60,6 +63,20 @@ fun AddScreen(cases: List<Bookcase>, rooms: List<RoomPlace>, books: List<BookRow
     var searching by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val normalizedIsbn = Isbn.normalize(isbn)
+    LaunchedEffect(normalizedIsbn) {
+        if (coverUri == lookupCover) coverUri = ""
+        lookupCover = ""
+        isbnResult = null
+        if (normalizedIsbn != null) {
+            kotlinx.coroutines.delay(600)
+            runCatching { OpenLibrarySearch.lookupIsbn(normalizedIsbn) }.onSuccess { suggestion ->
+                isbnResult = suggestion
+                lookupCover = suggestion.coverUrl
+                if (coverUri.isBlank()) coverUri = suggestion.coverUrl
+            }
+        }
+    }
     val recognizer = remember { TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS) }
     DisposableEffect(Unit) { onDispose { recognizer.close() } }
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
@@ -78,6 +95,36 @@ fun AddScreen(cases: List<Bookcase>, rooms: List<RoomPlace>, books: List<BookRow
         OutlinedTextField(title, { title = it }, Modifier.fillMaxWidth(), label = { Text("Title *") }, singleLine = true)
         OutlinedTextField(author, { author = it }, Modifier.fillMaxWidth(), label = { Text("Author") }, singleLine = true)
         OutlinedTextField(isbn, { isbn = it }, Modifier.fillMaxWidth(), label = { Text("ISBN-10 or ISBN-13") }, singleLine = true)
+        TextButton(onClick = {
+            val value = normalizedIsbn
+            if (value == null) error = "Enter a valid ISBN first"
+            else context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.amazon.com/s?k=${Uri.encode(value)}&i=stripbooks")))
+        }) { Text("1 · Search Amazon for this ISBN") }
+        Text("To use an Amazon cover, save its image from the product page, then choose it below.", color = MidnightLavender)
+        TextButton(onClick = {
+            val value = normalizedIsbn
+            if (value == null) error = "Enter a valid ISBN first"
+            else scope.launch {
+                isbnSearching = true
+                runCatching { OpenLibrarySearch.lookupIsbn(value) }.onSuccess { suggestion ->
+                    isbnResult = suggestion
+                    lookupCover = suggestion.coverUrl
+                    if (coverUri.isBlank()) coverUri = suggestion.coverUrl
+                    if (suggestion.title.isBlank() && suggestion.coverUrl.isBlank()) error = "No free catalog match or cover found. Enter details manually."
+                }.onFailure { error = "Free catalog lookup unavailable. You can still add manually." }
+                isbnSearching = false
+            }
+        }) { Text(if (isbnSearching) "Looking up ISBN…" else "2 · Import ISBN details and cover") }
+        isbnResult?.let { candidate ->
+            if (candidate.title.isNotBlank() || candidate.coverUrl.isNotBlank()) DarkCard {
+                if (candidate.coverUrl.isNotBlank()) Cover(candidate.coverUrl, candidate.title.ifBlank { "ISBN cover" }, Modifier.width(100.dp))
+                Text(candidate.title.ifBlank { "Cover found; title not listed" }, color = MidnightLavender)
+                if (candidate.author.isNotBlank()) Text(candidate.author, color = MidnightWhite)
+                if (candidate.publisher.isNotBlank()) Text("${candidate.publisher} · ${candidate.publicationDate}", color = MidnightLavender)
+                Text("Source: Open Library. Check the edition before using.", color = MidnightLavender)
+                TextButton(onClick = { if (candidate.title.isNotBlank()) title = candidate.title; if (candidate.author.isNotBlank()) author = candidate.author; if (candidate.coverUrl.isNotBlank() && (coverUri.isBlank() || coverUri == lookupCover)) coverUri = candidate.coverUrl }) { Text("Use these catalog details") }
+            }
+        }
         TextButton(onClick = { if (title.isNotBlank() || author.isNotBlank()) scope.launch { searching = true; runCatching { OpenLibrarySearch.search(title, author) }.onSuccess { suggestions = it; if (it.isEmpty()) error = "No catalog match found" }.onFailure { error = "Catalog search unavailable. You can still add manually." }; searching = false } }) { Text(if (searching) "Searching…" else "Search free catalog") }
         suggestions.forEach { candidate -> DarkCard(onClick = { title = candidate.title; author = candidate.author; if (coverUri.isBlank()) coverUri = candidate.coverUrl; suggestions = emptyList() }) { Text(candidate.title, color = MidnightLavender); Text(candidate.author, color = MidnightWhite); Text("Use title and author; verify this edition’s ISBN yourself", color = MidnightLavender) }; Spacer(Modifier.height(6.dp)) }
         if (ocrLines.isNotEmpty()) DarkCard { Text("Text found on photo — check before using", color = MidnightLavender); ocrLines.forEachIndexed { index, line -> Row { Text(line, Modifier.weight(1f), color = MidnightWhite); TextButton(onClick = { if (index == 0) title = line else author = line }) { Text(if (index == 0) "Use as title" else "Use as author") } } } }
@@ -89,7 +136,7 @@ fun AddScreen(cases: List<Bookcase>, rooms: List<RoomPlace>, books: List<BookRow
             destination = if (selected == "Unassigned") null else cases.firstOrNull { place -> selected.endsWith("· ${place.name}") }?.id
         }
         OutlinedTextField(notes, { notes = it }, Modifier.fillMaxWidth(), label = { Text("Personal notes") }, minLines = 2)
-        TextButton(onClick = { photoPicker.launch("image/*") }) { Text(if (coverUri.isEmpty()) "Choose your cover photo" else "Change cover photo") }
+        TextButton(onClick = { photoPicker.launch("image/*") }) { Text(if (coverUri.isEmpty()) "Choose saved edition cover or take photo" else "Replace edition cover with saved image or photo") }
         if (coverUri.isNotEmpty()) Cover(coverUri, title.ifBlank { "Cover preview" }, Modifier.width(120.dp))
         if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
         Spacer(Modifier.height(20.dp))
@@ -328,7 +375,7 @@ fun WishlistScreen(wishes: List<Wish>, onAdd: (String, String, String, String, S
 }
 
 @Composable
-fun SettingsScreen(pending: Int, inactive: List<InactiveRow>, books: List<BookRow>, backup: PortableBackup, drive: GoogleDriveBackups, sheets: SheetsSync, dao: LibraryDao, onBack: () -> Unit, onRestore: (String) -> Unit) {
+fun SettingsScreen(pending: Int, inactive: List<InactiveRow>, books: List<BookRow>, series: List<BookSeries>, seriesRows: List<SeriesRow>, backup: PortableBackup, drive: GoogleDriveBackups, sheets: SheetsSync, dao: LibraryDao, onBack: () -> Unit, onRestore: (String) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val authorizationClient = remember { Identity.getAuthorizationClient(context) }
@@ -420,7 +467,27 @@ fun SettingsScreen(pending: Int, inactive: List<InactiveRow>, books: List<BookRo
         if (backupMessage.isNotBlank()) Text(backupMessage, color = MidnightLavender)
         Spacer(Modifier.height(20.dp))
         Text("Statistics", color = MidnightLavender, fontSize = 24.sp, fontWeight = FontWeight.Bold)
-        DarkCard { Text("${books.size} physical copies · ${books.map { it.workId }.distinct().size} unique titles", color = MidnightWhite); Text("${books.map { it.author }.filter { it.isNotBlank() }.distinct().size} authors · ${books.count { it.borrowerName != null }} on loan", color = MidnightLavender); Text("${books.count { it.attributes.contains("signed", true) }} signed · ${books.groupingBy { it.editionId }.eachCount().count { it.value > 1 }} duplicate editions", color = MidnightLavender) }
+        DarkCard {
+            val authors = books.filter { it.author.isNotBlank() }.groupBy { it.author }.mapValues { (_, copies) -> copies.map { it.workId }.distinct().size }
+            val duplicates = books.groupingBy { it.editionId }.eachCount().count { it.value > 1 }
+            val signed = books.count { "Signed" in it.attributes.split('|') }
+            val special = books.count { it.attributes.isNotBlank() }
+            val knownPages = books.sumOf { it.pages ?: 0 }
+            val unknownPages = books.count { it.pages == null }
+            val formats = books.groupingBy { it.format }.eachCount().toList().sortedByDescending { it.second }
+            val locations = books.groupingBy { it.roomName?.let { room -> "$room · ${it.caseName ?: "Unassigned"}" } ?: "Unassigned" }.eachCount().toList().sortedByDescending { it.second }
+            val completed = series.count { entry -> entry.totalCore?.let { total -> seriesRows.count { it.seriesId == entry.id && it.core && it.ownedCopies > 0 } >= total } == true }
+            val largest = series.maxByOrNull { it.totalCore ?: seriesRows.count { row -> row.seriesId == it.id && row.core } }
+            Text("${books.size} physical copies · ${books.map { it.workId }.distinct().size} unique titles", color = MidnightWhite)
+            Text("${authors.size} authors · ${books.count { it.borrowerName != null }} on loan", color = MidnightLavender)
+            authors.toList().sortedByDescending { it.second }.take(3).forEach { (author, count) -> Text("$author · $count titles", color = MidnightWhite) }
+            Text("$signed signed · $special special · $duplicates duplicate editions", color = MidnightLavender)
+            Text("$knownPages known pages · $unknownPages copies with unknown page count", color = MidnightWhite)
+            Text("$completed completed series${largest?.let { " · largest: ${it.name}" }.orEmpty()}", color = MidnightLavender)
+            if (formats.isNotEmpty()) Text("Formats: " + formats.joinToString { "${it.first} ${it.second}" }, color = MidnightWhite)
+            if (locations.isNotEmpty()) Text("Locations:", color = MidnightLavender)
+            locations.forEach { (name, count) -> Text("$name · $count", color = MidnightWhite) }
+        }
         Spacer(Modifier.height(20.dp))
         Text("Archive & trash", color = MidnightLavender, fontSize = 24.sp, fontWeight = FontWeight.Bold)
         if (inactive.isEmpty()) DarkCard { Text("No archived or trashed copies.", color = MidnightWhite) }
@@ -430,5 +497,5 @@ fun SettingsScreen(pending: Int, inactive: List<InactiveRow>, books: List<BookRo
             DarkCard { Text(entry.title, color = MidnightLavender, fontWeight = FontWeight.Bold); Text("${entry.lifecycle.lowercase().replaceFirstChar { it.uppercase() }}${entry.archiveReason.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""}", color = MidnightWhite); if (restorable) TextButton(onClick = { onRestore(entry.copyId) }) { Text("Restore copy") } else Text("30-day restore window expired", color = MidnightLavender) }
         }
     }
-    preview?.let { candidate -> AlertDialog(onDismissRequest = { preview = null }, title = { Text("Restore backup?") }, text = { Text("${candidate.copies} copies, ${candidate.loans} loan records and ${candidate.images} cover photos. A pre-restore recovery copy will be saved. This replaces the local library.") }, confirmButton = { TextButton(onClick = { scope.launch { runCatching { backup.restore(candidate) }.onSuccess { backupMessage = "Restored. Recovery copy: ${it.name}" }.onFailure { backupMessage = it.message ?: "Restore failed" }; preview = null } }) { Text("Restore") } }, dismissButton = { TextButton(onClick = { preview = null }) { Text("Cancel") } }) }
+    preview?.let { candidate -> AlertDialog(onDismissRequest = { preview = null }, title = { Text("Restore backup?") }, text = { Text("Snapshot: ${java.time.Instant.ofEpochMilli(candidate.createdAt).atZone(java.time.ZoneId.systemDefault()).toLocalDateTime()}\n${candidate.copies} copies, ${candidate.loans} loan records and ${candidate.images} cover photos. A pre-restore recovery copy will be saved. This replaces the local library.") }, confirmButton = { TextButton(onClick = { scope.launch { runCatching { backup.restore(candidate) }.onSuccess { backupMessage = "Restored. Recovery copy: ${it.name}" }.onFailure { backupMessage = it.message ?: "Restore failed" }; preview = null } }) { Text("Restore") } }, dismissButton = { TextButton(onClick = { preview = null }) { Text("Cancel") } }) }
 }

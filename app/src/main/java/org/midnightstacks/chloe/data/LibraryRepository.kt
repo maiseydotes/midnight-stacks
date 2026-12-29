@@ -1,6 +1,7 @@
 package org.midnightstacks.chloe.data
 
 import androidx.room.withTransaction
+import kotlinx.coroutines.flow.first
 import java.util.UUID
 
 class LibraryRepository(private val db: LibraryDb) {
@@ -27,16 +28,17 @@ class LibraryRepository(private val db: LibraryDb) {
             if (destination != null) requireNotNull(dao.bookcase(destination))
             val existing = if (isbn.isNotEmpty()) dao.editionByIsbn(isbn) else null
             val edition = existing ?: run {
+                val suggestion = if (isbn.isNotEmpty()) dao.lookupNow(isbn) else null
                 val work = Work(id(), title.trim(), author.trim())
                 dao.insertWork(work)
-                val value = Edition(id(), work.id, isbn13 = isbn, format = format, coverUri = coverUri)
+                val value = Edition(id(), work.id, isbn13 = isbn, format = format, coverUri = coverUri.ifBlank { suggestion?.coverUrl.orEmpty() }, publisher = suggestion?.publisher.orEmpty(), publicationDate = suggestion?.publicationDate.orEmpty(), pages = suggestion?.pages)
                 dao.insertEdition(value)
                 dao.insertEditionWork(EditionWork(value.id, work.id))
                 change("work", work.id, "created", "", work.title)
                 change("edition", value.id, "created", "", isbn)
                 value
             }
-            val copy = Copy(id(), edition.id, bookcaseId = destination, homeBookcaseId = destination, notes = notes)
+            val copy = Copy(id(), edition.id, bookcaseId = destination, homeBookcaseId = destination, notes = notes, coverOverrideUri = if (existing != null && coverUri.startsWith("file:")) coverUri else "")
             dao.insertCopy(copy)
             change("copy", copy.id, "created", "", edition.id)
             copy.id
@@ -50,6 +52,33 @@ class LibraryRepository(private val db: LibraryDb) {
         dao.insertCopy(copy)
         change("copy", copy.id, "created", "", editionId)
         copy.id
+    }
+
+    suspend fun linkEditionWork(editionId: String, workId: String) = db.withTransaction {
+        requireNotNull(dao.edition(editionId))
+        requireNotNull(dao.work(workId))
+        require(dao.editionWorks(editionId).first().none { it.workId == workId }) { "This title is already covered by the edition" }
+        dao.insertEditionWork(EditionWork(editionId, workId))
+        change("editionWork", "$editionId|$workId", "created", "", workId)
+    }
+
+    suspend fun createBoxedSet(copyId: String, name: String): String = db.withTransaction {
+        require(name.isNotBlank())
+        val copy = requireNotNull(dao.copy(copyId))
+        require(copy.lifecycle == "ACTIVE" && copy.setId == null)
+        val setId = id()
+        dao.putPreference(Preference("setName:$setId", name.trim()))
+        dao.updateCopy(copy.copy(setId = setId, updatedAt = System.currentTimeMillis()))
+        change("copy", copyId, "setId", "", setId)
+        setId
+    }
+
+    suspend fun assignBoxedSet(copyId: String, setId: String?) = db.withTransaction {
+        val copy = requireNotNull(dao.copy(copyId))
+        require(copy.lifecycle == "ACTIVE")
+        if (setId != null) requireNotNull(dao.preferenceNow("setName:$setId")) { "Boxed set no longer exists" }
+        dao.updateCopy(copy.copy(setId = setId, updatedAt = System.currentTimeMillis()))
+        change("copy", copyId, "setId", copy.setId.orEmpty(), setId.orEmpty())
     }
 
     suspend fun createRoom(name: String): String = db.withTransaction {

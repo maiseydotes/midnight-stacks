@@ -66,6 +66,26 @@ class LibraryRepositoryTest {
         assertEquals(2, repo.books.first().size)
     }
 
+    @Test fun catalogFillsRapidScansWithoutOverwritingReviewEdits() = runBlocking {
+        val session = repo.startScan("ADD", null)
+        assertTrue(repo.recordScan(session, "9780898153880"))
+        repo.intentionalRescan(session, "9780898153880")
+        val first = db.dao().scanItemsNow(session).first()
+        repo.updateScanItem(first.copy(title = "My edition title", resolution = "SKIP"))
+        val cover = "https://covers.openlibrary.org/b/id/9317350-M.jpg"
+        db.dao().putLookup(LookupSuggestion("9780898153880", "Catalog title", "Catalog author", cover, "Publisher", "1991", 261))
+        db.dao().applyCatalogToScans("9780898153880", "Catalog title", "Catalog author")
+        val updated = db.dao().scanItemsNow(session)
+        assertEquals("My edition title", updated.first { it.id == first.id }.title)
+        assertEquals("Catalog title", updated.first { it.id != first.id }.title)
+        assertTrue(updated.all { it.author == "Catalog author" })
+        assertEquals("SKIP", updated.first { it.id == first.id }.resolution)
+        repo.updateScanItem(updated.first { it.id != first.id }.copy(resolution = "ADD"))
+        repo.commitScanBatch(session)
+        assertEquals("Catalog title", repo.books.first().single().title)
+        assertEquals(cover, repo.books.first().single().coverUri)
+    }
+
     @Test fun archivedAndTrashedCopiesAreExcludedFromOwnership() = runBlocking {
         val copy = repo.addManual("Another title", "Writer", "", "Paperback", null)
         repo.setLifecycle(copy, "TRASH")
@@ -140,5 +160,29 @@ class LibraryRepositoryTest {
         assertEquals(1_000, rows.size)
         assertEquals(1_000, rows.map { it.copyId }.distinct().size)
         assertEquals(1, rows.map { it.workId }.distinct().size)
+    }
+
+    @Test fun omnibusCoversTwoTitlesButCountsAsOneCopy() = runBlocking {
+        repo.addManual("First work", "Writer", "", "Hardcover", null)
+        val first = repo.works.first().single()
+        repo.createSeries("Test cycle", 2, "Hardcover")
+        val series = repo.series.first().single()
+        repo.addSeriesWork(series.id, "", "", 1.0, true, first.id)
+        repo.addSeriesWork(series.id, "Second work", "Writer", 2.0, true)
+        val second = repo.works.first().single { it.title == "Second work" }
+        val edition = repo.books.first().single().editionId
+        repo.linkEditionWork(edition, second.id)
+        assertEquals(1, repo.books.first().size)
+        assertEquals(2, repo.seriesRows.first().count { it.ownedCopies > 0 })
+    }
+
+    @Test fun boxedSetGroupsSeparateCopiesWithoutWrapper() = runBlocking {
+        val first = repo.addManual("Volume one", "Writer", "", "Hardcover", null)
+        val second = repo.addManual("Volume two", "Writer", "", "Hardcover", null)
+        val setId = repo.createBoxedSet(first, "Test box")
+        repo.assignBoxedSet(second, setId)
+        assertEquals(2, repo.books.first().size)
+        assertEquals(2, repo.books.first().count { it.setId == setId })
+        assertEquals("Test box", db.dao().preferenceNow("setName:$setId")?.value)
     }
 }

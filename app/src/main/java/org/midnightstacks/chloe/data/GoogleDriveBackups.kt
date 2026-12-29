@@ -25,7 +25,7 @@ class GoogleDriveBackups(private val context: Context, private val dao: LibraryD
     }
 
     private fun responseJson(connection: HttpURLConnection): JSONObject {
-        require(connection.responseCode in 200..299) { "Google Drive request failed (${connection.responseCode})" }
+        if (connection.responseCode !in 200..299) throw googleApiError("Google Drive", connection)
         return JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
     }
 
@@ -74,7 +74,7 @@ class GoogleDriveBackups(private val context: Context, private val dao: LibraryD
             initiate.setFixedLengthStreamingMode(body.size)
             val sessionUrl = try {
                 initiate.outputStream.use { it.write(body) }
-                require(initiate.responseCode in 200..299) { "Drive upload could not start (${initiate.responseCode})" }
+                if (initiate.responseCode !in 200..299) throw googleApiError("Google Drive", initiate)
                 requireNotNull(initiate.getHeaderField("Location")) { "Drive upload session is missing" }
             } finally { initiate.disconnect() }
             val upload = connection(sessionUrl, token, "PUT")
@@ -98,7 +98,7 @@ class GoogleDriveBackups(private val context: Context, private val dao: LibraryD
         require(id.matches(Regex("[A-Za-z0-9_-]+")))
         val request = connection("$base/files/$id?alt=media", token)
         try {
-            require(request.responseCode == 200) { "Backup download failed (${request.responseCode})" }
+            if (request.responseCode != 200) throw googleApiError("Google Drive", request)
             portable.prepare(request.inputStream)
         } finally { request.disconnect() }
     }

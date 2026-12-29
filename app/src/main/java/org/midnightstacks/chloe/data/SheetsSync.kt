@@ -132,7 +132,7 @@ class SheetsSync(private val context: Context, private val db: LibraryDb, privat
         if (record.type == "edition") require(record.data.optString("isbn13").let { it.isBlank() || Isbn.normalize(it) == it }) { "Invalid ISBN in spreadsheet" }
         if (record.type == "wish") require(record.data.optString("isbn").let { it.isBlank() || Isbn.normalize(it) == it }) { "Invalid wishlist ISBN" }
         if (record.type == "copy") require(record.data.optString("lifecycle") in listOf("ACTIVE", "ARCHIVED", "TRASH"))
-        if (record.type == "setting") require(record.id in listOf("libraryColumns", "schemaVersion"))
+        if (record.type == "setting") require(record.id in listOf("libraryColumns", "schemaVersion") || record.id.removePrefix("setName:").takeIf { record.id.startsWith("setName:") }?.let { runCatching { UUID.fromString(it) }.isSuccess } == true)
         record.data.keys().forEach { key ->
             if (key in listOf("coverUri", "coverOverrideUri")) {
                 val value = record.data.optString(key)

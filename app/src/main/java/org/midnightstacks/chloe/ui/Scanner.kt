@@ -1,7 +1,9 @@
 package org.midnightstacks.chloe.ui
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
@@ -35,7 +37,7 @@ import org.midnightstacks.chloe.*
 import org.midnightstacks.chloe.data.*
 
 @Composable
-fun ScanScreen(repo: LibraryRepository, mode: String, cases: List<Bookcase>, rooms: List<RoomPlace>, books: List<BookRow>, wishes: List<Wish>, seriesRows: List<SeriesRow>, onBack: () -> Unit, onReview: (String) -> Unit, onAddManual: () -> Unit) {
+fun ScanScreen(repo: LibraryRepository, mode: String, cases: List<Bookcase>, rooms: List<RoomPlace>, books: List<BookRow>, wishes: List<Wish>, seriesRows: List<SeriesRow>, onBack: () -> Unit, onReview: (String) -> Unit, onAddManual: (String, String, String, String) -> Unit) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     var sessionId by rememberSaveable(mode) { mutableStateOf<String?>(null) }
@@ -61,7 +63,17 @@ fun ScanScreen(repo: LibraryRepository, mode: String, cases: List<Bookcase>, roo
         if (isbn == null) { message = "No valid book ISBN detected"; return }
         lastIsbn = isbn
         val id = sessionId ?: return
-        scope.launch { if (repo.recordScan(id, isbn)) { message = "Scanned $isbn"; EnrichmentScheduler.schedule(context) } }
+        scope.launch {
+            if (repo.recordScan(id, isbn)) {
+                message = "Looking up ISBN $isbn…"
+                EnrichmentScheduler.schedule(context)
+                runCatching { repo.dao.lookupNow(isbn) ?: OpenLibrarySearch.lookupIsbn(isbn) }.onSuccess { result ->
+                    repo.dao.putLookup(result)
+                    repo.dao.applyCatalogToScans(isbn, result.title, result.author)
+                    if (lastIsbn == isbn) message = if (result.title.isBlank() && result.coverUrl.isBlank()) "No free catalog match; enter details manually" else "Catalog result ready · verify this edition"
+                }.onFailure { if (lastIsbn == isbn) message = "ISBN saved. Catalog lookup pending; review can use the ISBN." }
+            }
+        }
     }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
         PageHeader(if (mode == "LOOKUP") "Bookstore scan" else "Rapid scan", onBack)
@@ -86,7 +98,10 @@ fun ScanScreen(repo: LibraryRepository, mode: String, cases: List<Bookcase>, roo
                 val wishlisted = wishes.filter { it.isbn == current.isbn13 || (title.isNotBlank() && it.title.equals(title, true)) }
                 val missing = seriesRows.filter { it.ownedCopies == 0 && title.isNotBlank() && it.title.equals(title, true) }
                 Text("ISBN ${current.isbn13}", color = MidnightLavender, fontSize = 20.sp)
+                TextButton(onClick = { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.amazon.com/s?k=${Uri.encode(current.isbn13)}&i=stripbooks"))) }) { Text("Search Amazon for this ISBN") }
+                if (suggestion?.coverUrl?.isNotBlank() == true) Cover(suggestion?.coverUrl.orEmpty(), title.ifBlank { "Catalog cover" }, Modifier.width(140.dp))
                 if (title.isNotBlank()) Text("Suggested title: $title", color = MidnightLavender)
+                if (suggestion != null) Text("Catalog suggestion from Open Library · verify this edition", color = MidnightLavender)
                 if (matches.isEmpty()) DarkCard { Text("No local ISBN match", color = MidnightWhite); Text(if (title.isBlank()) "Title lookup is needed to check other editions or series gaps." else "Check the suggested title before deciding whether this is a different edition.", color = MidnightLavender) }
                 else matches.forEach { book -> Spacer(Modifier.height(8.dp)); DarkCard { Text(book.title, color = MidnightLavender, fontSize = 18.sp); Text("Exact edition owned · ${book.format}", color = MidnightWhite); Text(book.locationText(), color = MidnightLavender) } }
                 alternate.forEach { book -> Spacer(Modifier.height(8.dp)); DarkCard { Text(book.title, color = MidnightLavender); Text("Another edition owned · ${book.format}", color = MidnightWhite); Text(book.locationText(), color = MidnightLavender) } }
@@ -94,11 +109,12 @@ fun ScanScreen(repo: LibraryRepository, mode: String, cases: List<Bookcase>, roo
                 if (missing.isNotEmpty()) Text("Listed as a missing series volume", color = MidnightLavender)
                 if (archived > 0) Text("$archived archived ${if (archived == 1) "copy" else "copies"} of this ISBN", color = MidnightLavender)
                 TextButton(onClick = { message = "Point the camera at another ISBN" }) { Text("Scan next") }
-                GoldButton("Add to library", onAddManual, Modifier.fillMaxWidth())
+                GoldButton("Add to library", { onAddManual(current.isbn13, title, current.author.ifBlank { suggestion?.author.orEmpty() }, suggestion?.coverUrl.orEmpty()) }, Modifier.fillMaxWidth())
             } else DarkCard { Text("Point at a book barcode to check your library.", color = MidnightLavender) }
         } else {
             Text("${items.size} ${if (items.size == 1) "book" else "books"} scanned", color = MidnightLavender, fontSize = 23.sp)
-            items.forEach { item -> Spacer(Modifier.height(7.dp)); DarkCard { Text(item.isbn13, color = MidnightLavender); val exact = books.count { it.isbn13 == item.isbn13 }; if (exact > 0) Text("Possible duplicate: $exact owned", color = MidnightAmber) else Text("Needs title review", color = MidnightWhite) } }
+            if (suggestion?.coverUrl?.isNotBlank() == true) Cover(suggestion?.coverUrl.orEmpty(), current?.title.orEmpty().ifBlank { suggestion?.title.orEmpty() }, Modifier.width(110.dp))
+            items.forEach { item -> Spacer(Modifier.height(7.dp)); DarkCard { Text(item.isbn13, color = MidnightLavender); if (item.title.isNotBlank()) Text("Catalog suggestion: ${item.title}", color = MidnightWhite); val exact = books.count { it.isbn13 == item.isbn13 }; if (exact > 0) Text("Possible duplicate: $exact owned", color = MidnightAmber) else Text(if (item.title.isBlank()) "Lookup pending; title review needed" else "Review before adding", color = MidnightWhite) } }
             if (lastIsbn.isNotBlank()) TextButton(onClick = { sessionId?.let { id -> scope.launch { repo.intentionalRescan(id, lastIsbn) } } }) { Text("Scan identical copy again") }
             Spacer(Modifier.height(14.dp))
             GoldButton("Review batch", { sessionId?.let(onReview) }, Modifier.fillMaxWidth(), items.isNotEmpty())
@@ -112,6 +128,7 @@ fun ScanScreen(repo: LibraryRepository, mode: String, cases: List<Bookcase>, roo
 private fun BarcodeCamera(onCode: (String) -> Unit) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val currentOnCode = rememberUpdatedState(onCode)
     var permitted by remember { mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { permitted = it }
     LaunchedEffect(Unit) { if (!permitted) permission.launch(Manifest.permission.CAMERA) }
@@ -131,7 +148,7 @@ private fun BarcodeCamera(onCode: (String) -> Unit) {
                     val media = proxy.image
                     if (media == null) { proxy.close(); return@setAnalyzer }
                     val image = InputImage.fromMediaImage(media, proxy.imageInfo.rotationDegrees)
-                    scanner.process(image).addOnSuccessListener { codes -> codes.firstOrNull { Isbn.normalize(it.rawValue.orEmpty()) != null || BookcaseLabels.parse(it.rawValue.orEmpty()) != null }?.rawValue?.let(onCode) }.addOnCompleteListener { proxy.close() }
+                    scanner.process(image).addOnSuccessListener { codes -> codes.firstOrNull { Isbn.normalize(it.rawValue.orEmpty()) != null || BookcaseLabels.parse(it.rawValue.orEmpty()) != null }?.rawValue?.let { currentOnCode.value(it) } }.addOnCompleteListener { proxy.close() }
                 }
                 cameraProvider.unbindAll()
                 cameraProvider.bindToLifecycle(lifecycleOwner, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis)
@@ -154,7 +171,7 @@ fun ReviewScanScreen(repo: LibraryRepository, sessionId: String, books: List<Boo
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(vertical = 14.dp)) {
             items(items, key = { it.id }) { item ->
                 val exact = books.filter { it.isbn13 == item.isbn13 }
-                ScanReviewItem(item, exact, onUpdate = { scope.launch { repo.updateScanItem(it) } })
+                ScanReviewItem(repo.dao, item, exact, onUpdate = { scope.launch { repo.updateScanItem(it) } })
             }
         }
         if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
@@ -166,9 +183,15 @@ fun ReviewScanScreen(repo: LibraryRepository, sessionId: String, books: List<Boo
 }
 
 @Composable
-private fun ScanReviewItem(item: ScanItem, matches: List<BookRow>, onUpdate: (ScanItem) -> Unit) {
+private fun ScanReviewItem(dao: LibraryDao, item: ScanItem, matches: List<BookRow>, onUpdate: (ScanItem) -> Unit) {
+    val context = LocalContext.current
+    val suggestion by dao.lookup(item.isbn13).collectAsStateWithLifecycle(initialValue = null)
     DarkCard {
         Text(item.isbn13, color = MidnightLavender, fontSize = 18.sp)
+        if (suggestion?.coverUrl?.isNotBlank() == true) Cover(suggestion?.coverUrl.orEmpty(), item.title.ifBlank { suggestion?.title.orEmpty() }, Modifier.width(100.dp))
+        if (suggestion?.title?.isNotBlank() == true) Text("Catalog: ${suggestion?.title} · ${suggestion?.author.orEmpty()}", color = MidnightLavender)
+        if (suggestion != null) Text("Open Library suggestion · verify this edition", color = MidnightLavender)
+        TextButton(onClick = { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.amazon.com/s?k=${Uri.encode(item.isbn13)}&i=stripbooks"))) }) { Text("Search Amazon for this ISBN") }
         if (matches.isNotEmpty()) {
             Text("${matches.size} exact ${if (matches.size == 1) "copy" else "copies"} already owned", color = MidnightAmber)
             matches.forEach { book -> Text("${book.title} · ${book.format} · ${book.locationText()}", color = MidnightWhite) }
@@ -176,6 +199,7 @@ private fun ScanReviewItem(item: ScanItem, matches: List<BookRow>, onUpdate: (Sc
             Text("No local ISBN match. Confirm a title before adding.", color = MidnightWhite)
             OutlinedTextField(item.title, { onUpdate(item.copy(title = it)) }, Modifier.fillMaxWidth(), label = { Text("Title") })
             OutlinedTextField(item.author, { onUpdate(item.copy(author = it)) }, Modifier.fillMaxWidth(), label = { Text("Author") })
+            if (suggestion?.title?.isNotBlank() == true && (item.title.isBlank() || item.author.isBlank())) TextButton(onClick = { onUpdate(item.copy(title = item.title.ifBlank { suggestion?.title.orEmpty() }, author = item.author.ifBlank { suggestion?.author.orEmpty() })) }) { Text("Use catalog details") }
         }
         Row(Modifier.horizontalScroll(rememberScrollState())) {
             listOf("ADD" to "Add copy", "MOVE" to "Move existing", "SKIP" to "Skip").filter { it.first != "MOVE" || matches.isNotEmpty() }.forEach { (value, label) ->

@@ -60,8 +60,9 @@ fun DarkCard(modifier: Modifier = Modifier, onClick: (() -> Unit)? = null, conte
 
 @Composable
 fun Cover(uri: String, title: String, modifier: Modifier = Modifier) {
+    var failed by remember(uri) { mutableStateOf(false) }
     Box(modifier.aspectRatio(0.67f).clip(RoundedCornerShape(8.dp)).background(Color(0xFF26202E)).border(1.dp, Color(0xFF4A4053), RoundedCornerShape(8.dp)), contentAlignment = Alignment.Center) {
-        if (uri.isNotBlank()) AsyncImage(model = uri, contentDescription = "Cover of $title", contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+        if (uri.isNotBlank() && !failed) AsyncImage(model = uri, contentDescription = "Cover of $title", contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize(), onError = { failed = true })
         else Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(12.dp)) {
             Text("☾ ✦", color = MidnightAmber, fontSize = 22.sp)
             Spacer(Modifier.height(12.dp))
@@ -202,7 +203,14 @@ fun BookListItem(book: BookRow, onClick: (BookRow) -> Unit) {
 }
 
 @Composable
-fun BookScreen(book: BookRow, onBack: () -> Unit, onLend: () -> Unit, onMove: () -> Unit, onEdit: () -> Unit, onArchive: (String) -> Unit, onTrash: () -> Unit) {
+fun BookScreen(book: BookRow, books: List<BookRow>, works: List<Work>, cases: List<Bookcase>, rooms: List<RoomPlace>, boxedSets: List<Preference>, dao: LibraryDao, onLinkWork: (String) -> Unit, onCreateSet: (String) -> Unit, onAssignSet: (String?) -> Unit, onBack: () -> Unit, onLend: () -> Unit, onMove: () -> Unit, onEdit: () -> Unit, onArchive: (String) -> Unit, onTrash: () -> Unit) {
+    val linked by dao.editionWorks(book.editionId).collectAsStateWithLifecycle(initialValue = emptyList())
+    var addingCoveredTitle by remember { mutableStateOf(false) }
+    var selectedCoveredTitle by remember { mutableStateOf<String?>(null) }
+    var creatingSet by remember { mutableStateOf(false) }
+    var joiningSet by remember { mutableStateOf(false) }
+    var setName by remember { mutableStateOf("") }
+    var selectedSet by remember { mutableStateOf<String?>(null) }
     var menu by remember { mutableStateOf(false) }
     var archiveDialog by remember { mutableStateOf(false) }
     var trashDialog by remember { mutableStateOf(false) }
@@ -216,7 +224,33 @@ fun BookScreen(book: BookRow, onBack: () -> Unit, onLend: () -> Unit, onMove: ()
         Spacer(Modifier.height(22.dp))
         Text("1 physical copy", color = MidnightLavender, fontSize = 23.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(8.dp))
-        DarkCard { Text(book.format + if (book.attributes.isNotBlank()) " · ${book.attributes.replace("|", " · ")}" else "", color = MidnightLavender, fontWeight = FontWeight.Bold); Text(book.locationText(), color = MidnightWhite); if (book.isbn13.isNotBlank()) Text("ISBN ${book.isbn13}", color = MidnightLavender) }
+        DarkCard {
+            Text(book.format + if (book.attributes.isNotBlank()) " · ${book.attributes.replace("|", " · ")}" else "", color = MidnightLavender, fontWeight = FontWeight.Bold)
+            Text(book.locationText(), color = MidnightWhite)
+            if (book.bookcaseId == null && book.homeBookcaseId != null) {
+                val oldCase = cases.firstOrNull { it.id == book.homeBookcaseId }
+                val oldRoom = rooms.firstOrNull { it.id == oldCase?.roomId }
+                Text("Previous home: ${oldRoom?.name?.let { "$it · " }.orEmpty()}${oldCase?.name ?: "Bookcase no longer active"}", color = MidnightLavender)
+            }
+            if (book.isbn13.isNotBlank()) Text("ISBN ${book.isbn13}", color = MidnightLavender)
+        }
+        if (linked.size > 1) {
+            Spacer(Modifier.height(12.dp))
+            DarkCard { Text("Titles covered by this edition", color = MidnightLavender, fontWeight = FontWeight.Bold); linked.forEach { relation -> Text(works.firstOrNull { it.id == relation.workId }?.title ?: relation.workId, color = MidnightWhite) }; Text("One physical item is counted, even when it covers several works.", color = MidnightLavender) }
+        }
+        if (works.any { candidate -> linked.none { it.workId == candidate.id } }) TextButton(onClick = { addingCoveredTitle = true }) { Text("Link another title covered by this edition") }
+        Spacer(Modifier.height(12.dp))
+        book.setId?.let { id ->
+            DarkCard {
+                Text(boxedSets.firstOrNull { it.key == "setName:$id" }?.value ?: "Boxed set", color = MidnightLavender, fontWeight = FontWeight.Bold)
+                Text("${books.count { it.setId == id }} separate physical copies in this set", color = MidnightWhite)
+                books.filter { it.setId == id && it.copyId != book.copyId }.forEach { Text(it.title, color = MidnightLavender) }
+            }
+            TextButton(onClick = { onAssignSet(null) }) { Text("Remove this copy from set") }
+        } ?: run {
+            TextButton(onClick = { creatingSet = true }) { Text("Start a boxed set with this copy") }
+            if (boxedSets.isNotEmpty()) TextButton(onClick = { joiningSet = true }) { Text("Add this copy to an existing set") }
+        }
         Spacer(Modifier.height(18.dp))
         OutlinedButton(onClick = onEdit, modifier = Modifier.fillMaxWidth()) { Icon(Icons.Outlined.Edit, null); Text("Edit copy details") }
         Spacer(Modifier.height(8.dp))
@@ -226,4 +260,7 @@ fun BookScreen(book: BookRow, onBack: () -> Unit, onLend: () -> Unit, onMove: ()
     }
     if (archiveDialog) AlertDialog(onDismissRequest = { archiveDialog = false }, title = { Text("Archive this copy?") }, text = { Column { Text("It will leave active ownership. Resolve any open loan first."); OptionChips(listOf("Lost", "Damaged", "Never returned", "Gifted", "Donated", "Sold"), reason) { reason = it } } }, confirmButton = { TextButton(onClick = { onArchive(reason); archiveDialog = false }) { Text("Archive") } }, dismissButton = { TextButton(onClick = { archiveDialog = false }) { Text("Cancel") } })
     if (trashDialog) AlertDialog(onDismissRequest = { trashDialog = false }, title = { Text("Move to trash?") }, text = { Text("This copy can be restored for 30 days. Resolve any open loan first.") }, confirmButton = { TextButton(onClick = { onTrash(); trashDialog = false }) { Text("Move to trash") } }, dismissButton = { TextButton(onClick = { trashDialog = false }) { Text("Cancel") } })
+    if (addingCoveredTitle) AlertDialog(onDismissRequest = { addingCoveredTitle = false }, title = { Text("Link a title") }, text = { Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) { Text("Use this for an omnibus that physically covers another work. It remains one copy.", color = MidnightWhite); works.filter { candidate -> linked.none { it.workId == candidate.id } }.forEach { candidate -> FilterChip(selectedCoveredTitle == candidate.id, onClick = { selectedCoveredTitle = candidate.id }, label = { Text(candidate.title) }) } } }, confirmButton = { TextButton(onClick = { selectedCoveredTitle?.let(onLinkWork); addingCoveredTitle = false; selectedCoveredTitle = null }, enabled = selectedCoveredTitle != null) { Text("Link title") } }, dismissButton = { TextButton(onClick = { addingCoveredTitle = false }) { Text("Cancel") } })
+    if (creatingSet) AlertDialog(onDismissRequest = { creatingSet = false }, title = { Text("Create boxed set") }, text = { Column { Text("The wrapper is not counted as another book."); OutlinedTextField(setName, { setName = it }, label = { Text("Set name") }) } }, confirmButton = { TextButton(onClick = { onCreateSet(setName); setName = ""; creatingSet = false }, enabled = setName.isNotBlank()) { Text("Create set") } }, dismissButton = { TextButton(onClick = { creatingSet = false }) { Text("Cancel") } })
+    if (joiningSet) AlertDialog(onDismissRequest = { joiningSet = false }, title = { Text("Add to boxed set") }, text = { Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) { boxedSets.forEach { entry -> FilterChip(selectedSet == entry.key.removePrefix("setName:"), onClick = { selectedSet = entry.key.removePrefix("setName:") }, label = { Text(entry.value) }) } } }, confirmButton = { TextButton(onClick = { onAssignSet(selectedSet); selectedSet = null; joiningSet = false }, enabled = selectedSet != null) { Text("Add copy") } }, dismissButton = { TextButton(onClick = { joiningSet = false }) { Text("Cancel") } })
 }

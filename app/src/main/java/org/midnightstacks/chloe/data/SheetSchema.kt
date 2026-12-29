@@ -55,7 +55,7 @@ object SheetSchema {
             val rows = data.getJSONArray(table)
             for (index in 0 until rows.length()) {
                 val row = rows.getJSONObject(index)
-                if (type == "setting" && row.optString("key") !in listOf("libraryColumns")) continue
+                if (type == "setting" && row.optString("key") != "libraryColumns" && !row.optString("key").startsWith("setName:")) continue
                 records += SheetRecord(type, recordId(type, row), row, tab(type, row))
             }
         }

@@ -65,6 +65,7 @@ fun MidnightApp(repo: LibraryRepository, backup: PortableBackup, driveBackups: G
         val series by repo.series.collectAsStateWithLifecycle(initialValue = emptyList())
         val seriesRows by repo.seriesRows.collectAsStateWithLifecycle(initialValue = emptyList())
         val works by repo.works.collectAsStateWithLifecycle(initialValue = emptyList())
+        val boxedSets by repo.dao.setNames().collectAsStateWithLifecycle(initialValue = emptyList())
         val wishlist by repo.wishlist.collectAsStateWithLifecycle(initialValue = emptyList())
         val pending by repo.pending.collectAsStateWithLifecycle(initialValue = 0)
         val lastSync by repo.dao.preference("lastSyncAt").collectAsStateWithLifecycle(initialValue = null)
@@ -78,6 +79,13 @@ fun MidnightApp(repo: LibraryRepository, backup: PortableBackup, driveBackups: G
         val stateHolder = rememberSaveableStateHolder()
         var scanMode by rememberSaveable { mutableStateOf("ADD") }
         var libraryPreset by rememberSaveable { mutableStateOf("") }
+        var addIsbn by rememberSaveable { mutableStateOf("") }
+        var addTitle by rememberSaveable { mutableStateOf("") }
+        var addAuthor by rememberSaveable { mutableStateOf("") }
+        var addCover by rememberSaveable { mutableStateOf("") }
+        fun openManualAdd(isbn: String = "", title: String = "", author: String = "", cover: String = "") {
+            addIsbn = isbn; addTitle = title; addAuthor = author; addCover = cover; screen = "Add"
+        }
 
         fun action(block: suspend () -> Unit) {
             scope.launch {
@@ -113,20 +121,20 @@ fun MidnightApp(repo: LibraryRepository, backup: PortableBackup, driveBackups: G
                         val core = seriesRows.filter { it.seriesId == entry.id && it.core }
                         val owned = core.count { it.ownedCopies > 0 }
                         if (entry.totalCore == null) core.size - owned else (entry.totalCore - owned).coerceAtLeast(0)
-                    }, pending, lastSync?.value, syncStatus?.value, onTab = { screen = it }, onPreset = { libraryPreset = it; screen = "Library" }, onAdd = { screen = "Add" }, onScan = { scanMode = "LOOKUP"; screen = "Scan" }, onSettings = { screen = "Settings" }, onLocations = { screen = "Locations" })
-                    "Library" -> stateHolder.SaveableStateProvider("Library") { LibraryScreen(books, rooms, cases, series, seriesRows, libraryPreset, onPresetConsumed = { libraryPreset = "" }, onBook = { selectedCopyId = it.copyId; screen = "Book" }, onAdd = { screen = "Add" }, onScan = { scanMode = "ADD"; screen = "Scan" }, onLocations = { screen = "Locations" }, dao = repo.dao) }
+                    }, pending, lastSync?.value, syncStatus?.value, onTab = { screen = it }, onPreset = { libraryPreset = it; screen = "Library" }, onAdd = { openManualAdd() }, onScan = { scanMode = "LOOKUP"; screen = "Scan" }, onSettings = { screen = "Settings" }, onLocations = { screen = "Locations" })
+                    "Library" -> stateHolder.SaveableStateProvider("Library") { LibraryScreen(books, rooms, cases, series, seriesRows, libraryPreset, onPresetConsumed = { libraryPreset = "" }, onBook = { selectedCopyId = it.copyId; screen = "Book" }, onAdd = { openManualAdd() }, onScan = { scanMode = "ADD"; screen = "Scan" }, onLocations = { screen = "Locations" }, dao = repo.dao) }
                     "Series" -> SeriesScreen(series, seriesRows, works, onCreate = { name, total, format -> action { repo.createSeries(name, total, format) } }, onAddWork = { seriesId, title, author, order, core, existingId -> action { repo.addSeriesWork(seriesId, title, author, order, core, existingId) } }, onWishlist = { title, author -> action { repo.addWishlist(title, author, "Medium", "", "") } })
                     "Loans" -> LoansScreen(loans, books, repo.dao, onReturn = { id -> action { repo.returnCopy(id); ReminderScheduler.cancel(context, id) } }, onLend = { screen = "Lend" })
                     "Wishlist" -> WishlistScreen(wishlist, onAdd = { title, author, priority, edition, isbn -> action { repo.addWishlist(title, author, priority, edition, isbn) } })
-                    "Book" -> selectedBook?.let { book -> BookScreen(book, onBack = { screen = "Library" }, onLend = { screen = "Lend" }, onMove = { screen = "Move" }, onEdit = { screen = "EditCopy" }, onArchive = { reason -> action { repo.setLifecycle(book.copyId, "ARCHIVED", reason); screen = "Library" } }, onTrash = { action { repo.setLifecycle(book.copyId, "TRASH"); screen = "Library" } }) }
+                    "Book" -> selectedBook?.let { book -> BookScreen(book, books, works, cases, rooms, boxedSets, repo.dao, onLinkWork = { workId -> action { repo.linkEditionWork(book.editionId, workId) } }, onCreateSet = { name -> action { repo.createBoxedSet(book.copyId, name) } }, onAssignSet = { id -> action { repo.assignBoxedSet(book.copyId, id) } }, onBack = { screen = "Library" }, onLend = { screen = "Lend" }, onMove = { screen = "Move" }, onEdit = { screen = "EditCopy" }, onArchive = { reason -> action { repo.setLifecycle(book.copyId, "ARCHIVED", reason); screen = "Library" } }, onTrash = { action { repo.setLifecycle(book.copyId, "TRASH"); screen = "Library" } }) }
                     "EditCopy" -> selectedBook?.let { book -> EditCopyScreen(book, repo.dao, onBack = { screen = "Book" }, onSave = { condition, attributes, notes, cover -> action { repo.updateCopyDetails(book.copyId, condition, attributes, notes, cover); screen = "Library" } }) }
-                    "Add" -> AddScreen(cases, rooms, books, onBack = { screen = "Library" }, onSave = { title, author, isbn, format, destination, coverUri, notes -> action { repo.addManual(title, author, isbn, format, destination, coverUri, notes); screen = "Library" } }, onScan = { scanMode = "ADD"; screen = "Scan" })
+                    "Add" -> AddScreen(cases, rooms, books, addIsbn, addTitle, addAuthor, addCover, onBack = { screen = "Library" }, onSave = { title, author, isbn, format, destination, coverUri, notes -> action { repo.addManual(title, author, isbn, format, destination, coverUri, notes); screen = "Library" } }, onScan = { scanMode = "ADD"; screen = "Scan" })
                     "Locations" -> LocationsScreen(rooms, cases, books, onBack = { screen = "Library" }, onRoom = { name -> action { repo.createRoom(name) } }, onCase = { room, name -> action { repo.createBookcase(room, name) } }, onRename = { id, name -> action { repo.renameBookcase(id, name) } }, onTransfer = { source, target -> action { repo.transferBookcase(source, target) } }, onRetire = { source, target -> action { repo.retireBookcase(source, target) } })
                     "Move" -> selectedBook?.let { book -> MoveScreen(book, cases, rooms, onBack = { screen = "Book" }, onMove = { destination -> action { repo.move(book.copyId, destination); screen = "Library" } }) }
                     "Lend" -> LendScreen(books, borrowers, selectedBook?.copyId, onBack = { screen = "Loans" }, onConfirm = { ids, name, phone, email, due, notes, borrowerId -> action { repo.lend(ids, name, phone, email, due, notes, borrowerId); ReminderScheduler.scheduleActive(context, repo.dao); screen = "Loans" } })
-                    "Scan" -> ScanScreen(repo, scanMode, cases, rooms, books, wishlist, seriesRows, onBack = { screen = if (scanMode == "LOOKUP") "Home" else "Library" }, onReview = { sessionId -> libraryPreset = sessionId; screen = "ReviewScan" }, onAddManual = { screen = "Add" })
+                    "Scan" -> ScanScreen(repo, scanMode, cases, rooms, books, wishlist, seriesRows, onBack = { screen = if (scanMode == "LOOKUP") "Home" else "Library" }, onReview = { sessionId -> libraryPreset = sessionId; screen = "ReviewScan" }, onAddManual = { isbn, title, author, cover -> openManualAdd(isbn, title, author, cover) })
                     "ReviewScan" -> ReviewScanScreen(repo, libraryPreset, books, onBack = { screen = "Library" }, onCommitted = { screen = "Library" })
-                    "Settings" -> SettingsScreen(pending, inactive, books, backup, driveBackups, sheetsSync, repo.dao, onBack = { screen = "Home" }, onRestore = { action { repo.setLifecycle(it, "ACTIVE") } })
+                    "Settings" -> SettingsScreen(pending, inactive, books, series, seriesRows, backup, driveBackups, sheetsSync, repo.dao, onBack = { screen = "Home" }, onRestore = { action { repo.setLifecycle(it, "ACTIVE") } })
                 }
             }
         }
